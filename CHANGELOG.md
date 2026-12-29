@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A hand-over folder, off by default (`godspeed-clerk handover on <folder>`): papers sorted as an
+  invoice or receipt (or carrying a tag you choose) are copied once into the folder as
+  `<sha256>.pdf` and `<sha256>.json`, for any program that reads a folder. Only papers sorted from
+  the moment it is switched on (or from a day you give); nothing in Paperless is changed.
 - `godspeed-clerk version` and `godspeed-clerk --version` say which version is installed, and
   `help` ends with the same line.
 

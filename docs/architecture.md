@@ -315,6 +315,18 @@ The message counts the papers waiting to be sorted (to check, not filed elsewher
 the To sort page's link (without the page, Paperless's list of the papers with Check this), said
 once for every wait (keyed by the paper's sorting).
 
+## The hand-over folder
+
+An optional step of a run, after filing and before the notes (`lib/core/handover.mjs`, setting
+`handover {folder, types, tag, since}`, empty folder means off). For each document sorted at or
+after `since`, whose type is in `types` or which carries `tag`, and which no longer says "Check
+this": download the file and its metadata (reads only), write `.<sha>.json` and `.<sha>.<ext>` in
+the folder, record `handover {sum, ext, done:false}` in the document's record, rename the `.json`
+and then the document, set `done`. A record with `done:false` is finished by the next run and never
+written again, so a pair taken away by another program is not written twice. Rights 0600, or 0660
+for a folder with the setgid bit and a group that is neither root's nor the Clerk's own. A missing or
+unwritable folder is one line in the run's notes; nothing is recorded, so the next run tries again.
+
 ## The Paperless the Clerk installs (F1, F3, F9)
 
 `setup` without `--paperless` on a server with no Paperless installs one (`lib/install/install.mjs`),
