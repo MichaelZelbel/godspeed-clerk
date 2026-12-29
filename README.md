@@ -275,13 +275,14 @@ godspeed-clerk handover off
 
 A paper the Clerk has sorted as one of the types (default: Invoice and Receipt, spelled as the
 Clerk and Paperless spell them for you, so use `--types` for another language) or that carries the
-tag is copied once into the folder as a pair: `<sha256 of the file>.pdf` (the original file's ending
-when it is not a PDF) and `<same name>.json` holding `title`, `sender`, `type`, `day` (the paper's
+tag is copied once into the folder as a pair: `<sha256 of the file>.pdf` (the file as you uploaded it,
+not Paperless's searchable version, with its own ending when it is not a PDF) and `<same name>.json` holding `title`, `sender`, `type`, `day` (the paper's
 own date as YYYY-MM-DD, or null when only the upload day is known) and `checksum` (the same
 sha256).
 
 - **From now on only.** Switching it on does not pour your archive into the folder: papers sorted
-  from that moment are handed over. `--from <day>` goes back to a day you choose.
+  from that moment are handed over. `--from <day>` goes back to a day you choose. Running `handover on`
+  again to change the types or the tag keeps the start; `handover off` and `on` starts anew.
 - **Once.** The Clerk remembers in its own records what it handed over, so a paper is never written
   again, not even after the other program has taken the pair away. A paper still marked "Check
   this" waits until you have checked it.
@@ -297,10 +298,9 @@ has the setgid bit and a group of its own, new files belong to that group and th
 the group read them (0660), because that is the folder's own way of saying a second account takes
 part. Nothing else is ever opened up, and the `handover show` command says which of the two applies.
 
-On a Linux server the Clerk's service runs as root, so a program under the same account (root, as
-in a plain Godspeed server) needs nothing more. A program under another account cannot read root's
-0600 files, and one step of yours is needed, once, as root (replace `reader` with the account or
-group that picks the files up):
+On a Linux server the Clerk's service runs as root. A program that runs under the same account needs
+nothing more. A program under another account cannot read root's 0600 files, and one step of yours
+is needed, once, as root (replace `reader` with the account or group that picks the files up):
 
 ```
 mkdir -p /srv/receipts && chgrp reader /srv/receipts && chmod 2770 /srv/receipts

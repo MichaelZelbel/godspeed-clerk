@@ -9,6 +9,7 @@ import { kitWorld } from "./kit-world.mjs";
 import { cli } from "./helpers.mjs";
 import { readJson } from "../lib/core/files.mjs";
 import { loadSettings } from "../lib/core/settings.mjs";
+import { modeFor } from "../lib/core/handover.mjs";
 
 const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
 const folder = () => fs.mkdtempSync(path.join(os.tmpdir(), "clerk-handover-"));
@@ -23,7 +24,8 @@ test("a sorted invoice is copied once as <sha256>.pdf and <sha256>.json, and a l
     const runs = await w.runUntilQuiet();
     assert.ok(runs.some((r) => r.handed === 1), "one pair handed over");
     const id = w.ids["utility-invoice"];
-    const bytes = await w.pl.state.docs.get(id).archive;
+    const bytes = w.pl.state.docs.get(id).original;
+    assert.ok(!w.pl.state.docs.get(id).original.equals(w.pl.state.docs.get(id).archive), "the archive version is a different file");
     const sum = sha(bytes);
     assert.deepEqual(names(dir), [`${sum}.json`, `${sum}.pdf`]);
     assert.ok(fs.readFileSync(path.join(dir, `${sum}.pdf`)).equals(bytes));
@@ -172,4 +174,106 @@ test("with the hand-over off (the default) no file is written and no document is
     assert.equal(loadSettings(w.paths).handover.folder, "");
     assert.ok(!w.pl.state.requests.some((q) => q.path.includes("/download/")));
   } finally { await w.close(); }
+});
+
+test("the original file is handed over with its own ending", async () => {
+  const dir = folder();
+  const w = await kitWorld({ only: ["utility-invoice"], settings: on(dir) });
+  try {
+    const e = w.pl.state.docs.get(w.ids["utility-invoice"]);
+    e.doc.original_file_name = "Receipt Scan.PNG";
+    await w.runUntilQuiet();
+    assert.deepEqual(names(dir), [`${sha(e.original)}.json`, `${sha(e.original)}.png`]);
+  } finally { await w.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// A failure at each step of a hand-over: write 1, write 2, record, rename 1, rename 2, record again.
+// Whatever stops, the next runs end with exactly one complete pair, nothing dotted, and a record
+// that says done; and a pair that was already complete is never written a second time.
+const STEPS = {
+  "write 1": { fn: "openSync", nth: 1 },
+  "write 2": { fn: "openSync", nth: 2 },
+  "record": { fn: "renameSync", nth: 1, records: true },
+  "rename 1": { fn: "renameSync", nth: 1 },
+  "rename 2": { fn: "renameSync", nth: 2 },
+  "record again": { fn: "renameSync", nth: 2, records: true },
+};
+for (const [step, at] of Object.entries(STEPS)) {
+  test(`a failure at ${step} loses nothing and writes nothing twice`, async () => {
+    const dir = folder();
+    const w = await kitWorld({ only: ["utility-invoice"] });
+    const orig = fs[at.fn];
+    try {
+      await w.runUntilQuiet({ steps: ["copy", "sort", "file", "note"] });
+      const { saveSettings } = await import("../lib/core/settings.mjs");
+      saveSettings(w.paths, on(dir));
+      let seen = 0, failed = false;
+      const inside = (f, d) => path.dirname(String(f)) === d;
+      fs[at.fn] = function (...a) {
+        const target = at.fn === "openSync" ? a[0] : a[1];
+        if (inside(target, at.records ? w.paths.records : dir) && ++seen === at.nth && !failed) {
+          failed = true;
+          throw Object.assign(new Error("pretend failure"), { code: "ENOSPC" });
+        }
+        return orig.apply(fs, a);
+      };
+      const first = await w.run({ steps: ["handover"] });
+      fs[at.fn] = orig;
+      assert.ok(failed, "the failure happened");
+      assert.ok(first.notes.some((n) => n.includes("hand-over folder")));
+      const completeAlready = at.records && at.nth === 2 || (!at.records && at.fn === "renameSync" && at.nth === 3);
+      if (completeAlready) for (const n of names(dir)) fs.rmSync(path.join(dir, n)); // the other program took it
+      await w.run({ steps: ["handover"] });
+      await w.run({ steps: ["handover"] });
+      const id = w.ids["utility-invoice"];
+      const sum = sha(w.pl.state.docs.get(id).original);
+      assert.deepEqual(names(dir), completeAlready ? [] : [`${sum}.json`, `${sum}.pdf`]);
+      assert.equal(w.record("utility-invoice").handover.done, true);
+      assert.ok(fs.readFileSync(w.paths.log, "utf8").split("\n").filter((l) => l.includes(`doc ${id}: handed over`)).length <= 1);
+    } finally { fs[at.fn] = orig; await w.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+}
+
+test("a link planted under the dotted name is never followed", { skip: !posix }, async () => {
+  const dir = folder(), outside = folder();
+  const w = await kitWorld({ only: ["utility-invoice"], settings: on(dir) });
+  try {
+    const sum = sha(w.pl.state.docs.get(w.ids["utility-invoice"]).original);
+    const target = path.join(outside, "precious.txt");
+    fs.writeFileSync(target, "keep me");
+    fs.symlinkSync(target, path.join(dir, `.${sum}.json`));
+    fs.symlinkSync(target, path.join(dir, `.${sum}.pdf`));
+    await w.runUntilQuiet();
+    assert.equal(fs.readFileSync(target, "utf8"), "keep me");
+    assert.deepEqual(names(dir), [`${sum}.json`, `${sum}.pdf`]);
+    for (const n of names(dir)) assert.ok(fs.lstatSync(path.join(dir, n)).isFile());
+  } finally { await w.close(); fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); }
+});
+
+test("`handover on` again keeps the start; after off, or with --from, it starts anew", async () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), "clerk-cli-"));
+  const dir = folder();
+  const since = () => loadSettings({ settings: path.join(state, "settings.json") }).handover.since;
+  try {
+    await cli(["handover", "on", dir, "--state", state]);
+    const first = since();
+    await new Promise((r) => setTimeout(r, 15));
+    await cli(["handover", "on", dir, "--tag", "Bookkeeping", "--state", state]);
+    assert.equal(since(), first);
+    await cli(["handover", "on", dir, "--from", "2026-01-01", "--state", state]);
+    assert.equal(since(), "2026-01-01T00:00:00.000Z");
+    await cli(["handover", "off", "--state", state]);
+    await new Promise((r) => setTimeout(r, 15));
+    await cli(["handover", "on", dir, "--state", state]);
+    assert.ok(since() > "2026-01-01T00:00:00.000Z" && since() !== first);
+  } finally { fs.rmSync(state, { recursive: true, force: true }); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the rights: 0660 only for a setgid folder with a group that is neither root's nor the Clerk's own", () => {
+  const setgid = 0o042770;
+  assert.equal(modeFor({ mode: setgid, gid: 1500 }, 1000, "linux"), 0o660);
+  assert.equal(modeFor({ mode: setgid, gid: 1000 }, 1000, "linux"), 0o600, "the Clerk's own group");
+  assert.equal(modeFor({ mode: setgid, gid: 0 }, 1000, "linux"), 0o600, "root's group");
+  assert.equal(modeFor({ mode: 0o040770, gid: 1500 }, 1000, "linux"), 0o600, "no setgid bit");
+  assert.equal(modeFor({ mode: setgid, gid: 1500 }, 1000, "win32"), 0o600);
 });
